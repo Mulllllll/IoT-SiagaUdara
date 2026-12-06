@@ -1,0 +1,22 @@
+# Jalankan seluruh backend:  docker compose up --build
+# Dashboard: http://localhost:8000   Broker MQTT: port 1883
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["1883:1883"]
+    volumes: ["./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    restart: unless-stopped
+  server:
+    build: { context: ., dockerfile: server/Dockerfile }
+    ports: ["8000:8000"]
+    environment:
+      MQTT_HOST: mosquitto
+      SIAGA_DB: /data/siaga.db
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    volumes:
+      - siaga-data:/data
+      - ./server/config.yaml:/app/config.yaml:ro
+    depends_on: [mosquitto]
+    restart: unless-stopped
+volumes:
+  siaga-data:
