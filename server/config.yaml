@@ -1,0 +1,69 @@
+# Konfigurasi server SIAGA UDARA.
+# Semua parameter bertanda [VALIDASI] adalah nilai awal; laporan (bagian 2.3) menyatakan
+# nilai final dipilih dari data validasi dan masukan puskesmas, bukan ditetapkan sembarang.
+
+demo_mode: false          # true = pakai "jam data" (untuk replay simulator/data lama)
+
+mqtt:
+  host: localhost
+  port: 1883
+  username: ""
+  password: ""
+  topic: "siaga/+/data"
+
+server:
+  db_path: siaga.db
+
+# Pers. (1) — dipakai bila server_recalibrate: true (koreksi ulang tanpa flash node).
+# Nilai awal = koefisien Barkjohn et al. (2021) untuk PurpleAir; KALIBRASI ULANG untuk PMS5003
+# Anda memakai tools/calibrate.py dari periode ko-lokasi.
+calibration:
+  server_recalibrate: false
+  alpha: 0.524
+  beta: -0.0862
+  gamma: 5.75
+
+risk:                      # pers. (2)-(3)
+  ispu_window_h: 24        # jendela kategori ISPU resmi (laporan: 24 jam) — dasar tampilan/rekomendasi
+  risk_window_h: 6         # jendela untuk Pn dan D(t) di R(t) [VALIDASI]. CATATAN: rata-rata 24 jam terlalu
+                           # lambat — saat PM mendatar di level tinggi, R turun & peringatan "pulih" terlalu
+                           # dini (terlihat pada uji replay). Set = ispu_window_h untuk persis pers. (2)-(3).
+  weights: [0.40, 0.20, 0.20, 0.20]   # w1..w4 untuk Pn, Tn, Dn, p_naik [VALIDASI]
+  d_ref_pm30: 40           # µg/m³ kenaikan 30 menit yang dianggap "penuh" (Δref) [VALIDASI]
+  d_ref_hours: 6           # jam paparan di atas "Sedang" yang dianggap "penuh" (Dref) [VALIDASI]
+
+alert:                     # pers. (6)
+  eval_interval_s: 300     # satu "interval/pembacaan" evaluasi (sama dengan siklus node)
+  level_names: ["Normal", "Waspada", "Siaga", "Awas"]
+  theta: [0.30, 0.50, 0.70]  # θ untuk level 1..3 [VALIDASI]
+  m: 3                     # naik bila R ≥ θ selama m evaluasi berturut-turut
+  n: 6                     # turun bila R ≤ θ − h selama n evaluasi berturut-turut
+  h: 0.10                  # lebar histeresis
+  renotify_min: 180        # ingatkan ulang bila level ≥ Siaga bertahan
+
+idw:                       # pers. (4)
+  power: 2
+  max_radius_km: 15
+  stale_min: 45            # node tanpa data lebih lama dari ini tidak dipakai
+
+# Koordinat di bawah hanya CONTOH (sekitar Tembalang, Semarang): ganti dengan lokasi nyata.
+nodes:
+  - {id: node-A, name: "Node A — permukiman", role: permukiman, lat: -7.0520, lon: 110.4420}
+  - {id: node-B, name: "Node B — dekat sumber", role: sumber, lat: -7.0390, lon: 110.4600}
+  - {id: node-C, name: "Node C — titik latar", role: latar, lat: -7.0700, lon: 110.4300}
+
+# delta = faktor kerentanan δ_k ≥ 0 (θ_k = θ − δ_k): makin besar makin peka.
+# channel: console | telegram (isi chat_id; env TELEGRAM_BOT_TOKEN) | webhook (isi webhook_url, to)
+recipients:
+  - {id: pusk-1, name: "Puskesmas Contoh", type: puskesmas, lat: -7.0510, lon: 110.4440, delta: 0.05, channel: console}
+  - {id: sd-1, name: "SD Contoh 1", type: sekolah, lat: -7.0535, lon: 110.4405, delta: 0.10, channel: console}
+  - {id: panti-1, name: "Panti Lansia Contoh", type: panti, lat: -7.0420, lon: 110.4550, delta: 0.10, channel: console}
+
+# Draf awal (laporan 4.3) — HARUS ditinjau puskesmas/dinas kesehatan sebelum dikirim sungguhan.
+# Indeks 0..4 = Baik, Sedang, Tidak Sehat, Sangat Tidak Sehat, Berbahaya.
+recommendations:
+  - "Aktivitas normal."
+  - "Kelompok sensitif memantau gejala; aktivitas luar ruangan masih wajar."
+  - "Kelompok rentan mengurangi aktivitas luar ruangan; sekolah menyesuaikan jadwal olahraga/upacara."
+  - "Batasi aktivitas luar ruangan; gunakan masker yang sesuai bila harus keluar; koordinasi dengan puskesmas."
+  - "Hindari aktivitas luar ruangan; keputusan lanjutan ada pada otoritas kesehatan/pendidikan setempat."

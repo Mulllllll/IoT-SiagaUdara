@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIAGA UDARA — peta PM2.5 hyper-local</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ink:#17262e;--muted:#5d6f77;--paper:#edf1f0;--panel:#fff;--line:#d3dcda;--brand:#0e5560;
+  --c0:#2e9e5b;--c1:#2f7fd1;--c2:#d9a900;--c3:#d64533;--c4:#2b2b2b}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 "Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--paper);
+  height:100vh;display:grid;grid-template-rows:auto 1fr}
+header{display:flex;align-items:center;gap:16px;padding:10px 18px;background:var(--brand);color:#fff}
+header h1{margin:0;font-size:19px;font-weight:700;letter-spacing:.2px}
+header .sub{opacity:.8;font-size:13px}
+header .sp{flex:1}
+#status{font-size:13px;opacity:.9}
+main{display:grid;grid-template-columns:1fr 420px;min-height:0}
+#mapwrap{position:relative;min-height:0}
+#map{position:absolute;inset:0}
+.ctl{position:absolute;z-index:500;top:12px;right:12px;background:var(--panel);padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px}
+.ctl select{font:inherit;margin-left:6px}
+.legend{position:absolute;z-index:500;bottom:18px;left:12px;background:var(--panel);padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:12px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.legend div{margin:2px 0}
+aside{overflow-y:auto;border-left:1px solid var(--line);background:var(--panel)}
+section{padding:14px 16px;border-bottom:1px solid var(--line)}
+h2{margin:0 0 8px;font-size:15px}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:8px 8px;margin:0 -8px;border-radius:6px;cursor:pointer}
+.row:hover,.row.sel{background:var(--paper)}
+.row b{font-weight:600}
+.meta{font-size:12.5px;color:var(--muted)}
+.val{font-variant-numeric:tabular-nums;text-align:right;font-weight:600}
+.chip{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;color:#fff;background:var(--c);white-space:nowrap}
+.off{opacity:.55}
+.bar{height:5px;background:var(--paper);border-radius:3px;margin-top:4px;overflow:hidden}
+.bar>span{display:block;height:100%;background:var(--brand)}
+#trend{width:100%;height:170px;display:block}
+.alert{padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.alert:first-child{border-top:0}
+.alert details summary{cursor:pointer;list-style:none}
+.alert pre{white-space:pre-wrap;font:12px/1.4 inherit;margin:6px 0 0;color:var(--muted)}
+.empty{color:var(--muted);font-size:13px;padding:6px 0}
+.note{font-size:12px;color:var(--muted);padding:10px 16px}
+@media (max-width:820px){body{height:auto}main{grid-template-columns:1fr}#mapwrap{height:55vh}aside{border-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <h1>SIAGA UDARA</h1><span class="sub">pemetaan PM2.5 hyper-local dan peringatan dini ISPA</span>
+  <span class="sp"></span><span id="status">memuat…</span>
+</header>
+<main>
+  <div id="mapwrap">
+    <div id="map"></div>
+    <div class="ctl">Tampilkan
+      <select id="field">
+        <option value="pm_win">PM2.5 rata-rata 24 jam (ISPU)</option>
+        <option value="pm_c">PM2.5 terkini</option>
+        <option value="R">Indeks risiko ISPA (R)</option>
+      </select>
+    </div>
+    <div class="legend" id="legend"></div>
+  </div>
+  <aside>
+    <section><h2>Titik pantau</h2><div id="nodes"></div></section>
+    <section><h2>Penerima peringatan</h2><div id="recs"></div></section>
+    <section><h2 id="trendTitle">Tren PM2.5</h2><canvas id="trend"></canvas></section>
+    <section><h2>Riwayat peringatan</h2><div id="alerts"></div></section>
+    <div class="note">Peta antar-titik memakai IDW sebagai baseline (tidak memodelkan arah angin). Data sensor murah bersifat indikatif dan bukan pengganti informasi resmi.</div>
+  </aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const CAT = ["Baik","Sedang","Tidak Sehat","Sangat Tidak Sehat","Berbahaya"];
+const COL = ["#2e9e5b","#2f7fd1","#d9a900","#d64533","#2b2b2b"];
+const RCOL = ["#2e9e5b","#d9a900","#e8802a","#d64533"];
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
+const when = ts => ts ? new Date(ts * 1000).toLocaleString("id-ID", {timeZone:"Asia/Jakarta", day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit"}) + " WIB" : "–";
+const getJSON = async u => { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); };
+
+const map = L.map("map", {preferCanvas: true}).setView([-7.05, 110.44], 13);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap"}).addTo(map);
+const gridLayer = L.layerGroup().addTo(map), pointLayer = L.layerGroup().addTo(map);
+let selected = null, fitted = false, levelNames = ["Normal","Waspada","Siaga","Awas"];
+
+function legend(scale) {
+  const items = scale === "risk" ? levelNames.map((n, i) => [RCOL[i], n]) : CAT.map((n, i) => [COL[i], n]);
+  $("#legend").innerHTML = items.map(([c, n]) => `<div><i style="background:${c}"></i>${esc(n)}</div>`).join("");
+}
+
+function drawGrid(m) {
+  gridLayer.clearLayers();
+  const pal = m.scale === "risk" ? RCOL : COL;
+  for (const c of m.cells) {
+    L.rectangle([[c.lat - m.dlat / 2, c.lon - m.dlon / 2], [c.lat + m.dlat / 2, c.lon + m.dlon / 2]],
+      {stroke: false, fillColor: pal[c.cat], fillOpacity: .42, interactive: false}).addTo(gridLayer);
+  }
+  legend(m.scale || "ispu");
+}
+
+function drawPoints(st) {
+  pointLayer.clearLayers();
+  const pts = [];
+  for (const n of st.nodes) {
+    const col = n.cat == null ? "#8a979c" : COL[n.cat];
+    const mk = L.circleMarker([n.lat, n.lon], {radius: 11, color: "#fff", weight: 2, fillColor: col, fillOpacity: n.online ? 1 : .35})
+      .bindTooltip(`<b>${esc(n.name)}</b><br>PM2.5 ${fmt(n.pm_c)} µg/m³`).on("click", () => select(n.node_id));
+    mk.addTo(pointLayer); pts.push([n.lat, n.lon]);
+  }
+  for (const r of st.recipients) {
+    const col = RCOL[r.level] ?? "#8a979c";
+    L.marker([r.lat, r.lon], {icon: L.divIcon({className: "", iconSize: [18, 18], iconAnchor: [9, 9],
+      html: `<div style="width:18px;height:18px;transform:rotate(45deg);background:${col};border:2px solid #fff;box-shadow:0 0 0 1px #17262e"></div>`})})
+      .bindTooltip(`<b>${esc(r.name)}</b><br>${esc(r.level_name)}`).addTo(pointLayer);
+    pts.push([r.lat, r.lon]);
+  }
+  if (!fitted && pts.length) { map.fitBounds(pts, {padding: [60, 60]}); fitted = true; }
+}
+
+function drawNodes(st) {
+  $("#nodes").innerHTML = st.nodes.map(n => {
+    const chip = n.cat == null ? `<span class="chip" style="--c:#8a979c">belum ada ISPU</span>` : `<span class="chip" style="--c:${COL[n.cat]}">${esc(n.cat_name)}</span>`;
+    const flags = (n.flags || []).length ? ` · ${esc(n.flags.join(", "))}` : "";
+    return `<div class="row ${n.online ? "" : "off"} ${selected === n.node_id ? "sel" : ""}" data-id="${esc(n.node_id)}">
+      <div><b>${esc(n.name)}</b> ${chip}</div><div class="val">${fmt(n.pm_c)} µg/m³</div>
+      <div class="meta">${n.online ? "daring" : "tidak aktif"} · ${when(n.last_seen)} · bat ${fmt(n.vbat, 2)} V${flags}</div>
+      <div class="meta" style="text-align:right">R ${fmt(n.R, 2)} · p↑ ${fmt(n.p_up, 2)}</div>
+      <div class="bar" style="grid-column:1/-1"><span style="width:${Math.min(100, (n.R || 0) * 100)}%"></span></div></div>`;
+  }).join("");
+  document.querySelectorAll("#nodes .row").forEach(el => el.onclick = () => select(el.dataset.id));
+}
+
+function drawRecs(st) {
+  $("#recs").innerHTML = st.recipients.map(r => `<div class="row" style="cursor:default">
+    <div><b>${esc(r.name)}</b> <span class="chip" style="--c:${RCOL[r.level] ?? "#8a979c"}">${esc(r.level_name)}</span></div>
+    <div class="val">${fmt(r.R, 2)}</div>
+    <div class="meta">${r.cat_name ? "ISPU " + esc(r.cat_name) + " · " : ""}PM2.5 ${fmt(r.pm ?? r.pm_now)} µg/m³ · peka δ=${fmt(r.delta, 2)}</div><div></div></div>`).join("");
+}
+
+function drawAlerts(list) {
+  $("#alerts").innerHTML = list.length ? list.map(a => `<div class="alert"><details>
+    <summary><span class="chip" style="--c:${RCOL[a.level] ?? "#8a979c"}">${esc(a.level_name)}</span> <b>${esc(a.rec_name)}</b>
+    <span class="meta">${esc(a.kind)} · ${when(a.ts)}</span></summary><pre>${esc(a.message)}</pre></details></div>`).join("")
+    : `<div class="empty">Belum ada peringatan. Peringatan muncul di sini saat indeks risiko melewati ambang penerima.</div>`;
+}
+
+async function drawTrend() {
+  const c = $("#trend");
+  if (!selected) { c.getContext("2d").clearRect(0, 0, c.width, c.height); $("#trendTitle").textContent = "Tren PM2.5 — pilih titik pantau"; return; }
+  $("#trendTitle").textContent = "Tren PM2.5 — " + selected;
+  const rows = (await getJSON(`/api/history/${encodeURIComponent(selected)}?hours=48`)).filter(r => r.pm_c != null);
+  const dpr = devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  if (rows.length < 2) return;
+  const t0 = rows[0].ts, t1 = rows[rows.length - 1].ts, mx = Math.max(60, ...rows.map(r => r.pm_c)) * 1.1;
+  const X = t => 34 + (t - t0) / (t1 - t0) * (W - 42), Y = v => H - 18 - v / mx * (H - 28);
+  g.font = "11px system-ui"; g.textBaseline = "middle";
+  [[15.5, 1], [55.4, 2], [150.4, 3], [250.4, 4]].forEach(([v, k]) => {
+    if (v > mx) return;
+    g.strokeStyle = COL[k]; g.globalAlpha = .4; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(34, Y(v)); g.lineTo(W - 8, Y(v)); g.stroke();
+    g.globalAlpha = 1; g.setLineDash([]); g.fillStyle = "#5d6f77"; g.fillText(v, 4, Y(v));
+  });
+  g.strokeStyle = "#0e5560"; g.lineWidth = 1.8; g.beginPath();
+  rows.forEach((r, i) => i ? g.lineTo(X(r.ts), Y(r.pm_c)) : g.moveTo(X(r.ts), Y(r.pm_c))); g.stroke();
+  g.fillStyle = "#5d6f77"; g.textBaseline = "alphabetic";
+  g.fillText("−48 j", 34, H - 3); g.textAlign = "right"; g.fillText("sekarang  (µg/m³)", W - 8, H - 3); g.textAlign = "left";
+}
+
+function select(id) { selected = id; drawTrend(); document.querySelectorAll("#nodes .row").forEach(el => el.classList.toggle("sel", el.dataset.id === id)); }
+
+async function refresh() {
+  try {
+    const [st, mp, al] = await Promise.all([getJSON("/api/state"), getJSON("/api/map?field=" + $("#field").value), getJSON("/api/alerts?limit=15")]);
+    levelNames = st.level_names;
+    if (!selected && st.nodes.length) selected = st.nodes[0].node_id;
+    drawGrid(mp); drawPoints(st); drawNodes(st); drawRecs(st); drawAlerts(al); drawTrend();
+    $("#status").textContent = (st.demo ? "mode demo · " : "") + "data terakhir " + when(st.clock);
+  } catch (e) { $("#status").textContent = "server tidak terjangkau — mencoba lagi"; }
+}
+$("#field").onchange = refresh;
+refresh(); setInterval(refresh, 15000);
+</script>
+</body>
+</html>
